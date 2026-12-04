@@ -3,7 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { integer, requireRule, RuleError } from "../domain/shared.js";
 import type { Ledger } from "../persistence/database.js";
 import { handlers } from "../service/actions.js";
-import { cashStatement, offeredVisits, orderDetail, orderJournal, publicPrices, warehouseView } from "../service/queries.js";
+import { cashStatement, correctionLegsForOrder, correctionStatement, offeredVisits, orderDetail, orderJournal, publicPrices, warehouseView } from "../service/queries.js";
 import { roster } from "../dispatch/roster.js";
 import { finalDossier } from "../operations/dossier.js";
 import { deskQueue } from "../operations/worklist.js";
@@ -93,6 +93,10 @@ async function route(req: IncomingMessage, res: ServerResponse, db: Ledger): Pro
       send(res, 200, orderJournal(db, id, numberParam(url, "after", 0), numberParam(url, "limit", 100), actor));
       return;
     }
+    if (suffix === "corrections") {
+      send(res, 200, correctionLegsForOrder(db, id, actor));
+      return;
+    }
   }
   if (resource === "roster" && id && !suffix) {
     send(res, 200, roster(db, id, { start: numberParam(url, "start"), end: numberParam(url, "end") }, actor));
@@ -114,6 +118,10 @@ async function route(req: IncomingMessage, res: ServerResponse, db: Ledger): Pro
   }
   if (resource === "reports" && id === "cash" && !suffix) {
     send(res, 200, cashStatement(db, numberParam(url, "start"), numberParam(url, "end"), actor));
+    return;
+  }
+  if (resource === "reports" && (id === "corrections" || id === "correction") && !suffix) {
+    send(res, 200, correctionStatement(db, numberParam(url, "start"), numberParam(url, "end"), actor));
     return;
   }
   throw new RuleError("ROUTE", "接口不存在", 404);

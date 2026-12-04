@@ -107,10 +107,18 @@ export function cashStatement(ledger: Ledger, start: number, end: number, actor:
     const paid = total(invoice.payments.filter(x => inside(x.stamp.at)).map(x => x.cents));
     const refunded = total(invoice.refunds.filter(x => inside(x.stamp.at)).map(x => x.cents));
     const credits = total(invoice.credits.filter(x => inside(x.stamp.at)).map(x => x.cents));
-    if (!inside(invoice.billed.at) && !paid && !refunded && !credits) {
+    // 更正腿按更正生效时间归入本期；它们只重分配归属，不产生新的收/退款凭单。
+    const correctionIn = total(invoice.corrections.filter(x => x.direction === "in" && inside(x.stamp.at))
+      .map(x => x.cents));
+    const correctionOut = total(invoice.corrections.filter(x => x.direction === "out" && inside(x.stamp.at))
+      .map(x => x.cents));
+    if (!inside(invoice.billed.at) && !paid && !refunded && !credits && !correctionIn && !correctionOut) {
       return [];
     }
-    return [{ invoice: invoice.id, billed, paid, refunded, credits, cash: paid - refunded }];
+    return [{
+      invoice: invoice.id, billed, paid, refunded, credits, cash: paid - refunded,
+      correctionIn, correctionOut, correctionNet: correctionIn - correctionOut,
+    }];
   });
   rows.sort((a, b) => a.invoice.localeCompare(b.invoice));
   return {
@@ -121,6 +129,47 @@ export function cashStatement(ledger: Ledger, start: number, end: number, actor:
       refunded: total(rows.map(x => x.refunded)),
       credits: total(rows.map(x => x.credits)),
       cash: total(rows.map(x => x.cash)),
+      correctionIn: total(rows.map(x => x.correctionIn)),
+      correctionOut: total(rows.map(x => x.correctionOut)),
+      correctionNet: total(rows.map(x => x.correctionNet)),
     },
+  };
+}
+
+/**
+ * 更正期间台账：按更正生效时间返回本期全部错账更正单。
+ * 每条记录都能追到被转的原始收款凭单、来源/目标两张已出账单、
+ * 申请与实际划转金额、留源金额及双方更正前余额口径。
+ */
+export function correctionStatement(ledger: Ledger, start: number, end: number, actor: Actor) {
+  role(actor, "finance", "reviewer");
+  interval(start, end);
+  const { revision, value: { corrections } } = ledger.read();
+  const inside = (time: number) => start <= time && time < end;
+  const rows = Object.values(corrections)
+    .filter(correction => inside(correction.stamp.at))
+    .sort((a, b) => a.stamp.at - b.stamp.at || a.id.localeCompare(b.id));
+  return {
+    revision, start, end, rows,
+    totals: {
+      count: rows.length,
+      requestedCents: total(rows.map(x => x.requestedCents)),
+      movedCents: total(rows.map(x => x.cents)),
+      deferredCents: total(rows.map(x => x.deferredCents)),
+    },
+  };
+}
+
+/** `correctionStatement` 的语义别名。 */
+export const correctionReport = correctionStatement;
+
+/** 供工单视图使用：返回该账单涉及的更正单摘要（不含对方余额快照）。 */
+export function correctionLegsForOrder(ledger: Ledger, orderId: string, actor: Actor) {
+  const { value: state } = ledger.read();
+  const order = orderAt(state.orders, orderId);
+  readAllowed(state, order, actor);
+  const invoice = order.invoice ? state.invoices[order.invoice] : undefined;
+  return {
+    corrections: invoice ? invoice.corrections.slice().sort((a, b) => a.stamp.at - b.stamp.at) : [],
   };
 }

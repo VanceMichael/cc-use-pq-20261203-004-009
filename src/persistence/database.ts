@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { SQLOutputValue } from "node:sqlite";
 import { epoch, fingerprint, identifier, integer, requireRule } from "../domain/shared.js";
 import type { Actor } from "../domain/shared.js";
-import { emptyState } from "./state.js";
+import { emptyState, parseState } from "./state.js";
 import type { State } from "./state.js";
 
 type Row = Record<string, SQLOutputValue>;
@@ -86,7 +86,7 @@ export class Ledger {
     return {
       revision: Number(row.version),
       at: Number(row.last_at),
-      value: JSON.parse(String(row.data)) as State,
+      value: parseState(String(row.data)),
     };
   }
 
@@ -110,7 +110,7 @@ export class Ledger {
       const current = Number(head.version);
       requireRule(action.expected === undefined || action.expected === current,
         "REVISION_CONFLICT", "工单数据已有变化，请重新读取后操作");
-      const state = JSON.parse(String(head.data)) as State;
+      const state = parseState(String(head.data));
       const at = Math.max(this.now(), Number(head.last_at));
       const next = current + 1;
       const result = mutate(state, at);

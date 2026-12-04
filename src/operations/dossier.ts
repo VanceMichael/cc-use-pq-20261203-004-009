@@ -64,6 +64,11 @@ export function finalDossier(ledger: Ledger, id: string, actor: Actor) {
     serviceDigest: fingerprint(termSections),
     ...termSections,
     aftercare: claimsForOrder(state.claims, order.id),
-    settlement: { payments: invoice.payments, refunds: invoice.refunds, credits: invoice.credits },
+    settlement: {
+      payments: invoice.payments,
+      refunds: invoice.refunds,
+      credits: invoice.credits,
+      corrections: invoice.corrections,
+    },
   };
 }

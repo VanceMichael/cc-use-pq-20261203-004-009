@@ -3,6 +3,7 @@ import type { Stamp } from "../domain/shared.js";
 import type { Order } from "../intake/orders.js";
 import type { Quote } from "../offer/quotes.js";
 import type { Completion } from "../field/work.js";
+import type { CorrectionLeg } from "./correction.js";
 
 export interface InvoiceLine {
   id: string;
@@ -43,6 +44,8 @@ export interface Invoice {
   payments: Payment[];
   credits: Credit[];
   refunds: Refund[];
+  /** 错账更正产生的归属调整腿（转出/转入），不改变原始收退款凭单。 */
+  corrections: CorrectionLeg[];
 }
 export type InvoiceBook = Record<string, Invoice>;
 
@@ -70,7 +73,7 @@ export function issueInvoice(
   const invoice: Invoice = {
     id, orderId: order.id, quoteId: quote.id, completionDigest: completion.digest, lines,
     billed: stamp, originalCents: total(lines.map(line => line.cents)),
-    credits: [], payments: [], refunds: [],
+    credits: [], payments: [], refunds: [], corrections: [],
   };
   book[id] = invoice;
   return invoice;
@@ -85,8 +88,16 @@ export function invoiceBalance(invoice: Invoice, withheldCents = 0) {
   const credits = total(invoice.credits.map(credit => credit.cents));
   const paid = total(invoice.payments.map(payment => payment.cents));
   const refunded = total(invoice.refunds.map(refund => refund.cents));
+  // 更正腿只重分配已登记收款的归属：转入增加本单归属现金，转出减少。
+  // 原始 payments/refunds 保持不动，因此跨账单合计的净实收不会因更正增加。
+  const correctionIn = total(
+    invoice.corrections.filter(leg => leg.direction === "in").map(leg => leg.cents),
+  );
+  const correctionOut = total(
+    invoice.corrections.filter(leg => leg.direction === "out").map(leg => leg.cents),
+  );
   const net = invoice.originalCents - credits;
-  const cash = paid - refunded;
+  const cash = paid - refunded + correctionIn - correctionOut;
   const due = Math.max(net - cash, 0);
   return {
     net, credits, paid, refunded, cash, due,

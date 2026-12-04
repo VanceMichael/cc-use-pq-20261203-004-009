@@ -17,6 +17,8 @@ import { acceptCompletion, confirmable, disputeCompletion, logWork, sendCompleti
 import type { WorkInput } from "../field/work.js";
 import { issueInvoice, settlePayment, settleRefund } from "../settlement/invoice.js";
 import type { Payment } from "../settlement/invoice.js";
+import { normalizeCorrectionInput, registerCorrection } from "../settlement/correction.js";
+import type { CorrectionActionInput } from "../settlement/correction.js";
 import { addClaimNote, assessClaim, openClaim, resolveClaim, withheldTotal } from "../aftercare/claims.js";
 import type { ClaimInput } from "../aftercare/claims.js";
 
@@ -47,6 +49,18 @@ export interface ActionInputs {
   "work.confirm": VisitKey & Digest;
   "payment.record": InvoiceKey & { id: string; cents: number; channel: Payment["channel"] };
   "refund.record": InvoiceKey & { id: string; cents: number };
+  // 错账更正：把已登记在来源账单上的旧收款凭单划转至目标已出账单。
+  // 规范操作名 correction.transfer；其余键为同一办理的兼容别名。
+  "correction.transfer": CorrectionActionInput;
+  "correction.record": CorrectionActionInput;
+  "correction.register": CorrectionActionInput;
+  "correction.create": CorrectionActionInput;
+  "correction.correct": CorrectionActionInput;
+  "correction.adjust": CorrectionActionInput;
+  "payment.correct": CorrectionActionInput;
+  "payment.transfer": CorrectionActionInput;
+  "receipt.correct": CorrectionActionInput;
+  "receipt.transfer": CorrectionActionInput;
   "claim.open": OrderKey & ClaimInput;
   "claim.note": ClaimKey & { note: string; sha256?: string };
   "claim.assess": ClaimKey & { remedy: "none" | "refund" | "revisit"; cents: number; note: string };
@@ -73,6 +87,13 @@ function claimContext(state: State, id: string) {
 
 function result<T>(subject: string, value: T) {
   return { subject, value };
+}
+
+function correctionHandler(s: State, x: CorrectionActionInput, stamp: Stamp): Mutation<unknown> {
+  const input = normalizeCorrectionInput(x);
+  const correction = registerCorrection(s.corrections, s.invoices, s.claims, input, stamp);
+  // 审计主体挂来源工单；更正单本身同时记录来源与目标双方，按期报告可双向追溯。
+  return result(correction.sourceOrder, correction);
 }
 
 export const handlers: Handlers = {
@@ -166,6 +187,16 @@ export const handlers: Handlers = {
     const invoice = found(s.invoices[identifier(x.invoice)], "账单");
     return result(invoice.orderId, settleRefund(s.invoices, invoice, x.id, x.cents, stamp));
   },
+  "correction.transfer": correctionHandler,
+  "correction.record": correctionHandler,
+  "correction.register": correctionHandler,
+  "correction.create": correctionHandler,
+  "correction.correct": correctionHandler,
+  "correction.adjust": correctionHandler,
+  "payment.correct": correctionHandler,
+  "payment.transfer": correctionHandler,
+  "receipt.correct": correctionHandler,
+  "receipt.transfer": correctionHandler,
   "claim.open"(s, x, stamp) {
     const order = orderAt(s.orders, x.order);
     requireRule(order.invoice, "CLAIM_ORDER", "工单尚未出账");

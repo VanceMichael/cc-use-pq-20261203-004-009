@@ -4,7 +4,9 @@ import type { Order } from "../intake/orders.js";
 import type { Visit } from "../dispatch/calendar.js";
 import { intersects } from "../domain/shared.js";
 import { stockBalance } from "../dispatch/materials.js";
+import { invoiceBalance } from "../settlement/invoice.js";
 import type { Invoice } from "../settlement/invoice.js";
+import type { Correction } from "../settlement/correction.js";
 
 export interface Finding {
   code: string;
@@ -155,6 +157,68 @@ function checkInvoice(state: State, invoice: Invoice, seen: Set<string>, out: Fi
     "REFUND_CASH", id, "累计实退超过实际收款");
 }
 
+function checkCorrections(state: State, out: Finding[]): void {
+  const movedByReceipt = new Map<string, { invoiceId: string; receiptId: string; moved: number }>();
+  for (const correction of Object.values(state.corrections)) {
+    checkOneCorrection(state, correction, out, movedByReceipt);
+  }
+  for (const aggregate of movedByReceipt.values()) {
+    const invoice = state.invoices[aggregate.invoiceId];
+    const receipt = invoice?.payments.find(payment => payment.id === aggregate.receiptId);
+    finding(out, receipt !== undefined && aggregate.moved <= receipt.cents,
+      "CORRECTION_RECEIPT_CAP", aggregate.receiptId, "同一凭单累计更正超过原收款金额");
+  }
+  for (const invoice of Object.values(state.invoices)) {
+    finding(out, invoiceBalance(invoice).cash >= 0,
+      "CORRECTION_CASH", invoice.id, "账单更正归属后净实收为负，可能搬走了已退或已转资金");
+  }
+}
+
+function checkOneCorrection(
+  state: State, correction: Correction, out: Finding[],
+  movedByReceipt: Map<string, { invoiceId: string; receiptId: string; moved: number }>,
+): void {
+  const { id } = correction;
+  finding(out, Number.isSafeInteger(correction.cents) && correction.cents > 0 &&
+    Number.isSafeInteger(correction.requestedCents) && correction.requestedCents >= correction.cents &&
+    correction.deferredCents === correction.requestedCents - correction.cents,
+    "CORRECTION_TOTALS", id, "更正单金额勾稽不符");
+  const source = state.invoices[correction.sourceInvoice];
+  const target = state.invoices[correction.targetInvoice];
+  finding(out, source !== undefined && source.orderId === correction.sourceOrder,
+    "CORRECTION_SOURCE", id, "更正来源账单缺失或工单引用不一致");
+  finding(out, target !== undefined && target.orderId === correction.targetOrder,
+    "CORRECTION_TARGET", id, "更正目标账单缺失或工单引用不一致");
+  finding(out, correction.sourceInvoice !== correction.targetInvoice,
+    "CORRECTION_SAME", id, "更正的来源与目标账单相同");
+  if (source) {
+    const receipt = source.payments.find(payment => payment.id === correction.sourceReceipt);
+    finding(out, receipt !== undefined, "CORRECTION_RECEIPT", id,
+      "更正引用的原始收款凭单不在来源账单上");
+    const leg = source.corrections.find(item => item.correctionId === id && item.direction === "out");
+    finding(out, leg !== undefined && leg.cents === correction.cents &&
+      leg.receiptId === correction.sourceReceipt &&
+      leg.counterpartInvoice === correction.targetInvoice,
+      "CORRECTION_LEG", id, "来源账单更正转出腿与更正单不一致");
+    if (receipt) {
+      const key = correction.sourceInvoice + ":" + correction.sourceReceipt;
+      const prior = movedByReceipt.get(key);
+      movedByReceipt.set(key, {
+        invoiceId: correction.sourceInvoice,
+        receiptId: correction.sourceReceipt,
+        moved: (prior?.moved ?? 0) + correction.cents,
+      });
+    }
+  }
+  if (target) {
+    const leg = target.corrections.find(item => item.correctionId === id && item.direction === "in");
+    finding(out, leg !== undefined && leg.cents === correction.cents &&
+      leg.receiptId === correction.sourceReceipt &&
+      leg.counterpartInvoice === correction.sourceInvoice,
+      "CORRECTION_LEG", id, "目标账单更正转入腿与更正单不一致");
+  }
+}
+
 export function reconcile(state: State): Finding[] {
   const findings: Finding[] = [];
   const orders = Object.values(state.orders);
@@ -171,6 +235,7 @@ export function reconcile(state: State): Finding[] {
   for (const invoice of Object.values(state.invoices)) {
     checkInvoice(state, invoice, receiptIds, findings);
   }
+  checkCorrections(state, findings);
   return findings;
 }
 
